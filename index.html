@@ -1,36 +1,45 @@
 <!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<h3>Phiên bản 3</h3>
 <button id="beep" style="font-size:24px;padding:20px">Bắt đầu + phát tiếng</button>
 <button id="cam" style="font-size:24px;padding:20px">Liệt kê camera</button>
-<div id="status" style="font-size:18px;margin:12px">chưa bấm</div>
+<div id="out" style="font-size:18px;margin:12px;color:#c00">chưa bấm</div>
 <video id="v" playsinline muted autoplay style="width:100%"></video>
 <pre id="log"></pre>
 <script>
-const log = s => document.getElementById('log').textContent += s + '\n';
+const out = document.getElementById('out');
+const logEl = document.getElementById('log');
+const say = s => { out.textContent = s; };
+const addLog = s => { logEl.textContent += s + '\n'; };
+window.onerror = (m) => say('LỖI: ' + m);
+window.onunhandledrejection = (e) => say('LỖI: ' + (e.reason && e.reason.message || e.reason));
+
 let ctx;
-beep.onclick = async () => {
-  try {
-    if (navigator.audioSession) navigator.audioSession.type = 'playback';
-  } catch (e) {}
+document.getElementById('beep').onclick = async () => {
+  say('đã bấm, đang xử lý...');
+  try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) {}
   ctx = ctx || new AudioContext({ latencyHint: 'interactive' });
   await ctx.resume();
-  status.textContent = 'trạng thái: ' + ctx.state +
-    ' | audioSession: ' + (navigator.audioSession ? navigator.audioSession.type : 'không có');
+  say('trạng thái: ' + ctx.state + ' | audioSession: ' +
+      (navigator.audioSession ? navigator.audioSession.type : 'không có'));
   const o = ctx.createOscillator(), g = ctx.createGain();
-  o.frequency.value = 261.63; // C4
+  o.frequency.value = 261.63;
   g.gain.setValueAtTime(0.3, ctx.currentTime);
   g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 1.5);
   o.connect(g).connect(ctx.destination);
   o.start(); o.stop(ctx.currentTime + 1.5);
 };
-cam.onclick = async () => {
+
+document.getElementById('cam').onclick = async () => {
+  say('đang xin quyền camera...');
   await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
   const devs = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput');
+  say('tìm thấy ' + devs.length + ' camera');
   for (const d of devs) {
     const s = await navigator.mediaDevices.getUserMedia({ video: { deviceId: { exact: d.deviceId } } });
     const t = s.getVideoTracks()[0];
-    log(d.label + '\n' + JSON.stringify(t.getSettings()) + '\n' + JSON.stringify(t.getCapabilities?.()) + '\n');
-    if (d === devs[devs.length - 1]) v.srcObject = s; else t.stop();
+    addLog(d.label + '\n' + JSON.stringify(t.getSettings()) + '\n' + JSON.stringify(t.getCapabilities ? t.getCapabilities() : {}) + '\n');
+    if (d === devs[devs.length - 1]) document.getElementById('v').srcObject = s; else t.stop();
   }
 };
 </script>
