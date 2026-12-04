@@ -1,0 +1,17 @@
+{
+  "name": "piano-camera-starter",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "build": "node tools/build.mjs",
+    "assets": "node tools/assets.mjs",
+    "test": "node tools/build.mjs && node --test test/core.test.mjs"
+  },
+  "dependencies": {
+    "@mediapipe/tasks-vision": "^1.2.3"
+  }
+}
