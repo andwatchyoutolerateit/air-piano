@@ -1,0 +1,30 @@
+<!doctype html>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<button id="beep" style="font-size:24px;padding:20px">Bắt đầu + phát tiếng</button>
+<button id="cam" style="font-size:24px;padding:20px">Liệt kê camera</button>
+<video id="v" playsinline muted autoplay style="width:100%"></video>
+<pre id="log"></pre>
+<script>
+const log = s => document.getElementById('log').textContent += s + '\n';
+let ctx;
+beep.onclick = () => {
+  ctx = ctx || new AudioContext({ latencyHint: 'interactive' });
+  ctx.resume();
+  const o = ctx.createOscillator(), g = ctx.createGain();
+  o.frequency.value = 261.63; // C4
+  g.gain.setValueAtTime(0.3, ctx.currentTime);
+  g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.8);
+  o.connect(g).connect(ctx.destination);
+  o.start(); o.stop(ctx.currentTime + 0.8);
+};
+cam.onclick = async () => {
+  await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+  const devs = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput');
+  for (const d of devs) {
+    const s = await navigator.mediaDevices.getUserMedia({ video: { deviceId: { exact: d.deviceId } } });
+    const t = s.getVideoTracks()[0];
+    log(d.label + '\n' + JSON.stringify(t.getSettings()) + '\n' + JSON.stringify(t.getCapabilities?.()) + '\n');
+    if (d === devs[devs.length - 1]) v.srcObject = s; else t.stop();
+  }
+};
+</script>
