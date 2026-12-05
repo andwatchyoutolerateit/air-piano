@@ -1,0 +1,195 @@
+<!doctype html>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  body{margin:0;background:#111;color:#eee;font:14px system-ui}
+  button{font-size:16px;padding:10px;margin:6px}
+  #wrap{position:relative;width:100%}
+  video,canvas{width:100%;display:block}
+  canvas{position:absolute;left:0;top:0;height:100%;touch-action:manipulation}
+  .t{margin:6px 8px;white-space:pre-wrap}
+</style>
+<h3 style="margin:8px">Phiên bản 6 - chọn 4 góc</h3>
+<button id="start">Bắt đầu</button><button id="reset">Chọn lại 4 góc</button>
+<div id="hint" class="t" style="color:#fc0">bấm Bắt đầu</div>
+<div id="key" class="t" style="color:#6f6;font-size:18px"></div>
+<div id="out" class="t" style="color:#f66"></div>
+<div id="wrap"><video id="v" playsinline muted autoplay></video><canvas id="c"></canvas></div>
+
+<script type="module">
+import { HandLandmarker, FilesetResolver } from
+  "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.21/+esm";
+const WASM = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.21/wasm";
+const MODEL = "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task";
+
+const $ = id => document.getElementById(id);
+const v = $("v"), c = $("c"), g = c.getContext("2d"), out = $("out");
+const say = s => { out.textContent = s; };
+window.onerror = m => say("LỖI: " + m);
+window.onunhandledrejection = e => say("LỖI: " + (e.reason && e.reason.message || e.reason));
+
+// ---- Bàn phím trên giấy (mm). y=0 là mép phím đen, y=80 là mép trước ----
+const KW = 140, KH = 80, BH = 50, BW = 12;
+const WHITE = [["C4",60],["D4",62],["E4",64],["F4",65],["G4",67],["A4",69],["B4",71]];
+const BLACK = [["C#4",61,14],["D#4",63,34],["F#4",66,74],["G#4",68,94],["A#4",70,114]];
+const CORNER = [
+  "1/4: góc TRÊN-TRÁI = đầu phím C, phía có phím đen",
+  "2/4: góc TRÊN-PHẢI = đầu phím B, phía có phím đen",
+  "3/4: góc DƯỚI-PHẢI = đầu phím B, mép trước",
+  "4/4: góc DƯỚI-TRÁI = đầu phím C, mép trước"];
+
+// ---- Homography từ 4 cặp điểm ----
+function solve(A, b) {
+  const n = b.length, M = A.map((r, i) => [...r, b[i]]);
+  for (let i = 0; i < n; i++) {
+    let p = i;
+    for (let r = i + 1; r < n; r++) if (Math.abs(M[r][i]) > Math.abs(M[p][i])) p = r;
+    [M[i], M[p]] = [M[p], M[i]];
+    for (let r = i + 1; r < n; r++) {
+      const f = M[r][i] / M[i][i];
+      for (let k = i; k <= n; k++) M[r][k] -= f * M[i][k];
+    }
+  }
+  const x = Array(n).fill(0);
+  for (let i = n - 1; i >= 0; i--) {
+    let s = M[i][n];
+    for (let k = i + 1; k < n; k++) s -= M[i][k] * x[k];
+    x[i] = s / M[i][i];
+  }
+  return x;
+}
+function homography(src, dst) {
+  const A = [], b = [];
+  for (let i = 0; i < 4; i++) {
+    const [x, y] = src[i], [u, w] = dst[i];
+    A.push([x, y, 1, 0, 0, 0, -u * x, -u * y]); b.push(u);
+    A.push([0, 0, 0, x, y, 1, -w * x, -w * y]); b.push(w);
+  }
+  return solve(A, b);
+}
+function apply(h, x, y) {
+  const w = h[6] * x + h[7] * y + 1;
+  return [(h[0] * x + h[1] * y + h[2]) / w, (h[3] * x + h[4] * y + h[5]) / w];
+}
+
+let pts = [], toMM = null, toImg = null, probe = null;
+function calibrate() {
+  const mm = [[0,0],[KW,0],[KW,KH],[0,KH]];
+  toMM = homography(pts, mm);
+  toImg = homography(mm, pts);
+  const a = apply(toImg, 60, 40), b = apply(toImg, 80, 40);
+  const px = Math.hypot(a[0] - b[0], a[1] - b[1]);
+  $("hint").textContent = "Giữa bàn phím, 1 phím trắng ≈ " + px.toFixed(0) +
+    " px trong ảnh gốc (mục tiêu ≥ 60). Chạm vào màn hình để thử xem điểm đó là phím nào.";
+}
+function keyAt(X, Y) {
+  if (X < 0 || X > KW || Y < 0 || Y > KH) return null;
+  if (Y <= BH) for (const b of BLACK)
+    if (X >= b[2] && X <= b[2] + BW) return { name: b[0], midi: b[1], rect: [b[2], 0, BW, BH] };
+  const i = Math.min(6, Math.floor(X / 20));
+  return { name: WHITE[i][0], midi: WHITE[i][1], rect: [i * 20, 0, 20, KH] };
+}
+function poly(rect, stroke, fill) {
+  const [x, y, w, h] = rect;
+  const q = [[x,y],[x+w,y],[x+w,y+h],[x,y+h]].map(p => apply(toImg, p[0], p[1]));
+  g.beginPath(); g.moveTo(q[0][0], q[0][1]);
+  for (let i = 1; i < 4; i++) g.lineTo(q[i][0], q[i][1]);
+  g.closePath();
+  if (fill) { g.fillStyle = fill; g.fill(); }
+  g.strokeStyle = stroke; g.lineWidth = 2; g.stroke();
+}
+function dot(p, r, col) {
+  g.beginPath(); g.arc(p.x * c.width, p.y * c.height, r, 0, 7);
+  g.fillStyle = col; g.fill();
+}
+
+c.addEventListener("pointerdown", e => {
+  const r = c.getBoundingClientRect();
+  const x = (e.clientX - r.left) * c.width / r.width;
+  const y = (e.clientY - r.top) * c.height / r.height;
+  if (pts.length < 4) {
+    pts.push([x, y]);
+    if (pts.length === 4) calibrate(); else $("hint").textContent = "Chạm " + CORNER[pts.length];
+  } else probe = [x, y];
+});
+$("reset").onclick = () => {
+  pts = []; toMM = toImg = probe = null;
+  $("hint").textContent = "Chạm " + CORNER[0]; $("key").textContent = "";
+};
+
+let lm, lastTs = 0, n = 0, hits = 0, sumMs = 0, tWin = performance.now(), info = "";
+$("start").onclick = async () => {
+  $("start").disabled = true;
+  try {
+    say("xin quyền camera...");
+    const tmp = await navigator.mediaDevices.getUserMedia({ video: true });
+    tmp.getTracks().forEach(t => t.stop());
+    const devs = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === "videoinput");
+    const ultra = devs.find(d => /ultra/i.test(d.label) && /back|sau|rear/i.test(d.label))
+               || devs.find(d => /ultra/i.test(d.label));
+    if (!ultra) { say("Không thấy Ultra Wide. Có: " + devs.map(d => d.label).join(" | ")); return; }
+    const s = await navigator.mediaDevices.getUserMedia({
+      video: { deviceId: { exact: ultra.deviceId },
+               width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 60 } } });
+    v.srcObject = s; await v.play();
+    const st = s.getVideoTracks()[0].getSettings();
+    c.width = v.videoWidth; c.height = v.videoHeight;
+    info = ultra.label + " | " + st.width + "x" + st.height;
+    say("đang nạp model...\n" + info);
+    const fs = await FilesetResolver.forVisionTasks(WASM);
+    const make = d => HandLandmarker.createFromOptions(fs, {
+      baseOptions: { modelAssetPath: MODEL, delegate: d }, runningMode: "VIDEO", numHands: 1 });
+    let used = "GPU";
+    try { lm = await make("GPU"); } catch (e) { lm = await make("CPU"); used = "CPU"; }
+    info += " | " + used;
+    $("hint").textContent = "Chạm " + CORNER[0];
+    v.requestVideoFrameCallback ? v.requestVideoFrameCallback(loop) : requestAnimationFrame(loop);
+  } catch (e) { say("LỖI: " + (e.message || e)); }
+};
+
+function loop() {
+  let ts = performance.now(); if (ts <= lastTs) ts = lastTs + 1; lastTs = ts;
+  const a0 = performance.now();
+  const r = lm.detectForVideo(v, ts);
+  sumMs += performance.now() - a0; n++;
+
+  g.clearRect(0, 0, c.width, c.height);
+  if (toImg) {
+    poly([0, 0, KW, KH], "#0ff");
+    for (let i = 1; i < 7; i++) poly([i * 20, 0, 0.01, KH], "#0ff");
+    for (const b of BLACK) poly([b[2], 0, BW, BH], "#0ff", "rgba(0,255,255,0.25)");
+  }
+  pts.forEach((p, i) => {
+    g.beginPath(); g.arc(p[0], p[1], 6, 0, 7); g.fillStyle = "#fc0"; g.fill();
+    g.fillStyle = "#fff"; g.font = "20px sans-serif"; g.fillText(i + 1, p[0] + 8, p[1] - 8);
+  });
+
+  const h = r.landmarks && r.landmarks[0];
+  let text = "";
+  if (h) {
+    hits++;
+    h.forEach(p => dot(p, 3, "#0f0"));
+    dot(h[5], 7, "#08f"); dot(h[17], 7, "#fa0"); dot(h[8], 10, "#f00");
+    if (toMM) {
+      const m = apply(toMM, h[8].x * c.width, h[8].y * c.height);
+      const k = keyAt(m[0], m[1]);
+      if (k) { poly(k.rect, "#ff0", "rgba(255,255,0,0.35)");
+        text = "Ngón trỏ đang NẰM TRÊN: " + k.name + " (MIDI " + k.midi + ") | " + m[0].toFixed(0) + "," + m[1].toFixed(0) + " mm"; }
+      else text = "Ngón trỏ ngoài bàn phím";
+    }
+  }
+  if (probe && toMM) {
+    const m = apply(toMM, probe[0], probe[1]), k = keyAt(m[0], m[1]);
+    g.beginPath(); g.arc(probe[0], probe[1], 8, 0, 7); g.strokeStyle = "#f0f"; g.lineWidth = 3; g.stroke();
+    text += (text ? "\n" : "") + "Điểm bạn vừa chạm: " + (k ? k.name : "ngoài bàn phím");
+  }
+  $("key").textContent = text;
+
+  const el = performance.now() - tWin;
+  if (el > 1000) {
+    say(info + "\nsuy luận " + (n * 1000 / el).toFixed(1) + " FPS | " + (sumMs / n).toFixed(1) +
+        " ms | thấy tay " + Math.round(100 * hits / n) + "%");
+    n = hits = sumMs = 0; tWin = performance.now();
+  }
+  v.requestVideoFrameCallback ? v.requestVideoFrameCallback(loop) : requestAnimationFrame(loop);
+}
+</script>
